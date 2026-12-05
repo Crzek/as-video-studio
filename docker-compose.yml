@@ -1,0 +1,84 @@
+# AS Video Studio en Docker, para desplegar con Dokploy (o con `docker compose`).
+# La guia esta en despliegue/docker/LEEME.md.
+#
+#   asvs-gateway  el portero (nginx). El UNICO con dominio: en Dokploy, Domains
+#                 -> servicio asvs-gateway, puerto 80, HTTPS.
+#   asvs-login    el acceso (Node): pide la contrasena.
+#   asvs-studio   el estudio (Python). No autentica nada: solo se llega a el
+#                 a traves del portero, con sesion.
+#
+# Ningun servicio publica puertos: entra Traefik por la red de Dokploy.
+# Nombres con prefijo a proposito: en la red compartida de Dokploy un `login`
+# o un `studio` a secas podrian chocar con los de otro proyecto.
+
+services:
+  asvs-studio:
+    build:
+      context: .
+      dockerfile: despliegue/docker/Dockerfile.studio
+    restart: unless-stopped
+    init: false            # la imagen ya arranca con tini
+    environment:
+      # Cuantos planos se dibujan a la vez. Vacio: la regla automatica, con
+      # tope por memoria. En 8 hilos, 8 es lo que mas rinde.
+      ESTUDIO_LOTES: ${ESTUDIO_LOTES:-}
+    volumes:
+      - asvs-datos:/opt/as-video-studio/datos
+      - asvs-home:/opt/as-video-studio/home
+      - asvs-cache:/opt/as-video-studio/app/cache
+    # El navegador usa memoria compartida; el defecto de Docker (64 MB) se
+    # queda corto en una tanda larga.
+    shm_size: 1gb
+    # Un render largo tarda en cerrar ordenado.
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "5", "http://127.0.0.1:8110/api/salud"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  asvs-login:
+    build:
+      context: .
+      dockerfile: despliegue/docker/Dockerfile.login
+    restart: unless-stopped
+    environment:
+      # Obligatorias. Sin ellas el despliegue se para diciendo cual falta.
+      SESSION_SECRET: ${SESSION_SECRET:?Falta SESSION_SECRET (minimo 32 caracteres; genera uno con openssl rand -hex 48)}
+      APP_URL: ${APP_URL:?Falta APP_URL (la direccion publica, p. ej. https://estudio.midominio.com)}
+      # Todos los nombres por los que se entra (separados por comas). Por
+      # defecto, solo APP_URL.
+      APP_ORIGENES: ${APP_ORIGENES:-${APP_URL}}
+      SECURE_COOKIES: ${SECURE_COOKIES:-true}
+    volumes:
+      - asvs-login:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  asvs-gateway:
+    build:
+      context: .
+      dockerfile: despliegue/docker/Dockerfile.gateway
+    restart: unless-stopped
+    depends_on:
+      asvs-login:
+        condition: service_healthy
+      asvs-studio:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/login"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  asvs-datos:     # videos, estilos, claves, ajustes, gasto: TUS COSAS
+  asvs-home:      # el HOME del estudio: navegador y sesion del CLI de Claude
+  asvs-cache:     # miniaturas; se puede borrar
+  asvs-login:     # cuentas y sesiones del acceso

@@ -1,0 +1,30 @@
+# Lo que NO viaja a las imagenes de Docker (despliegue/docker/).
+# Los datos y las claves viven en volumenes, nunca en la imagen.
+.git
+.gitignore
+.gitattributes
+openspec/
+secretos/
+.env
+**/.env
+proyectos/
+banco/
+cache/
+presets.json
+recetas.json
+ajustes.json
+estadisticas.json
+enlaces.json
+coste_global.jsonl
+bitacora_global.jsonl
+**/__pycache__
+**/*.pyc
+.venv/
+venv/
+node_modules/
+**/node_modules
+despliegue/login/datos/
+*.tmp
+estado.roto.*
+docs/RETOMAR.md
+.claude/

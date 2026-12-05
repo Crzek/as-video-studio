@@ -123,6 +123,11 @@ que acordarse de los tres sitios del punto 4.
 | `estudio-clave` | ver y cambiar la contraseña de acceso, desde la consola |
 | `asvs` | el mando: estado, registro, actualizar, https |
 | `login/` | la aplicación del acceso (Node) |
+| `docker/` | lo mismo en contenedores, para Dokploy ([docker/LEEME.md](docker/LEEME.md)) |
+
+**`docker/nginx.conf` y `docker/fuentes.sh` repiten** `nginx-sitio.conf` y la
+función `fuentes` de `instalar.sh`. Si cambias uno, cambia el otro: si no, las
+dos instalaciones se separan sin que nada avise.
 
 ## Probar un cambio antes de publicarlo
 
