@@ -55,6 +55,10 @@ Los tres pasos, con qué pulsar y qué hacer si algo falla, están en
 **[INSTALAR.md](INSTALAR.md)**. Lo que el instalador hace por dentro, y por qué,
 en **[despliegue/LEEME.md](despliegue/LEEME.md)**.
 
+**¿Tu servidor ya tiene Dokploy (o Docker con otro proxy)?** Entonces no uses
+el instalador: hay un `docker-compose.yml` en la raíz y la guía está en
+**[despliegue/docker/LEEME.md](despliegue/docker/LEEME.md)**.
+
 ## Arrancar en tu propia máquina
 
 ```bash

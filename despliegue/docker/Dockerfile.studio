@@ -1,0 +1,104 @@
+# AS Video Studio — el estudio (Python), con todo lo que necesita para generar
+# un video: ffmpeg, el navegador que dibuja cada plano, las fuentes con las que
+# se mide el texto y el CLI de Claude. Ver despliegue/docker/LEEME.md.
+#
+# Ubuntu 24.04 y no una imagen de Python: es lo unico probado por instalar.sh
+# (Python 3.12, las fuentes de Microsoft y Edge).
+FROM ubuntu:24.04
+
+ARG CLAUDE_CODE_VERSION=latest
+ARG NAVEGADOR=edge
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+RUN apt-get update -qq \
+ && apt-get install -y -qq --no-install-recommends \
+      ca-certificates curl gnupg tini \
+      ffmpeg \
+      python3 python3-venv \
+      fontconfig cabextract xfonts-utils \
+ && rm -rf /var/lib/apt/lists/*
+
+# Las fuentes (el punto delicado: ver fuentes.sh).
+COPY despliegue/docker/fuentes.sh /tmp/fuentes.sh
+RUN apt-get update -qq && bash /tmp/fuentes.sh && rm -rf /var/lib/apt/lists/* /tmp/fuentes.sh
+
+# El navegador. Edge como en instalar.sh; con --build-arg NAVEGADOR=chrome, Chrome.
+RUN set -eu; \
+    if [ "$NAVEGADOR" = chrome ]; then \
+      curl -fsSL https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor -o /usr/share/keyrings/navegador.gpg; \
+      echo "deb [arch=amd64 signed-by=/usr/share/keyrings/navegador.gpg] https://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/navegador.list; \
+      paquete=google-chrome-stable; binario=/usr/bin/google-chrome; \
+    else \
+      curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/navegador.gpg; \
+      echo "deb [arch=amd64 signed-by=/usr/share/keyrings/navegador.gpg] https://packages.microsoft.com/repos/edge stable main" > /etc/apt/sources.list.d/navegador.list; \
+      paquete=microsoft-edge-stable; binario=/usr/bin/microsoft-edge; \
+    fi; \
+    apt-get update -qq; \
+    apt-get install -y -qq --no-install-recommends "$paquete"; \
+    rm -rf /var/lib/apt/lists/*; \
+    echo "$binario" > /etc/navegador-del-estudio
+COPY despliegue/estudio-edge /usr/local/bin/estudio-edge
+RUN sed -i "s|__NAVEGADOR__|$(cat /etc/navegador-del-estudio)|" /usr/local/bin/estudio-edge \
+ && chmod 755 /usr/local/bin/estudio-edge
+
+# Node y el CLI de Claude (escribe el guion, los rotulos y el asistente con TU
+# suscripcion; el login se hace despues desde la pantalla).
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null \
+ && apt-get install -y -qq nodejs \
+ && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" --no-audit --no-fund \
+ && npm cache clean --force \
+ && rm -rf /var/lib/apt/lists/*
+
+# El usuario sin privilegios que corre el estudio. Las carpetas se crean aqui y
+# con su dueno, para que los volumenes nuevos nazcan con estos permisos.
+RUN useradd --system --create-home --home-dir /opt/as-video-studio/home --shell /usr/sbin/nologin studio \
+ && mkdir -p /opt/as-video-studio/app/cache \
+             /opt/as-video-studio/datos/proyectos \
+             /opt/as-video-studio/datos/secretos \
+             /opt/as-video-studio/datos/banco/presets
+
+# Las librerias de Python, antes que el codigo: cambiar codigo no las reinstala.
+COPY requirements.txt /tmp/requirements.txt
+RUN python3 -m venv /opt/as-video-studio/venv \
+ && /opt/as-video-studio/venv/bin/pip install --no-cache-dir --upgrade pip wheel \
+ && /opt/as-video-studio/venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt \
+ && rm /tmp/requirements.txt
+
+# El codigo. MISMA ruta que instalar.sh: las rutas absolutas entran en las
+# firmas, asi que no se cambian una vez hay proyectos.
+COPY . /opt/as-video-studio/app
+COPY despliegue/docker/arranque-studio.sh /usr/local/bin/arranque-studio
+RUN chmod 755 /usr/local/bin/arranque-studio \
+ && chmod 700 /opt/as-video-studio/datos/secretos \
+ && chown -R studio:studio /opt/as-video-studio
+
+# Donde vive cada cosa (lo mismo que escribe instalar.sh en datos/entorno).
+ENV PUERTO=8110 \
+    HOME=/opt/as-video-studio/home \
+    ESTUDIO_PROYECTOS=/opt/as-video-studio/datos/proyectos \
+    ESTUDIO_PRESETS=/opt/as-video-studio/datos/presets.json \
+    ESTUDIO_BANCO=/opt/as-video-studio/datos/banco \
+    ESTUDIO_BANCO_PRESETS=/opt/as-video-studio/datos/banco/presets \
+    ESTUDIO_SECRETOS=/opt/as-video-studio/datos/secretos \
+    ESTUDIO_ENV=/opt/as-video-studio/datos/secretos/.env \
+    ESTUDIO_RECETAS=/opt/as-video-studio/datos/recetas.json \
+    ESTUDIO_AJUSTES=/opt/as-video-studio/datos/ajustes.json \
+    ESTUDIO_TARIFAS=/opt/as-video-studio/datos/tarifas.json \
+    ESTUDIO_ESTADISTICAS=/opt/as-video-studio/datos/estadisticas.json \
+    ESTUDIO_COSTE_GLOBAL=/opt/as-video-studio/datos/coste_global.jsonl \
+    ESTUDIO_BITACORA_GLOBAL=/opt/as-video-studio/datos/bitacora_global.jsonl \
+    ESTUDIO_MOTORES=/opt/as-video-studio/app/motores \
+    ESTUDIO_FUENTES=/usr/local/share/fonts/estudio \
+    ESTUDIO_EDGE=/usr/local/bin/estudio-edge \
+    DISABLE_AUTOUPDATER=1
+
+USER studio
+WORKDIR /opt/as-video-studio/app
+EXPOSE 8110
+# tini recoge los procesos de ffmpeg y del navegador que se quedan huerfanos.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/usr/local/bin/arranque-studio"]

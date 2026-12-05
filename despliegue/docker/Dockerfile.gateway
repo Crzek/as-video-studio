@@ -1,0 +1,5 @@
+# AS Video Studio — el portero: el unico servicio con dominio en Dokploy.
+FROM nginx:1.27-alpine
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY despliegue/docker/nginx.conf /etc/nginx/conf.d/asvs.conf
+EXPOSE 80
