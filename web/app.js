@@ -9418,7 +9418,14 @@ function vistaCrearLight() {
   cajas.appendChild(bloqueLight('🌐 Idioma', 'se cambia luego sin regenerar nada',
     campoSelect('', e.idioma,
       idiomasLight().map(i => ({ valor: i.valor, nombre: i.nombre })),
-      v => { e.idioma = v; tocarEncargoLight(); })));
+      v => {
+        e.idioma = v;
+        tocarEncargoLight();
+        /* LA VOZ DEPENDE DEL IDIOMA: qué clonadas hay y si la pegada es nativa.
+           Sin repintarla se quedaba diciendo lo del idioma anterior. */
+        const voz = document.querySelector('.voz-del-encargo');
+        if (voz) voz.replaceWith(selectorVozPropiaLight(e));
+      })));
 
   caja.appendChild(cajas);
   caja.appendChild(pieDeCreacion());
@@ -10105,7 +10112,7 @@ function vocesLight(idioma) {
    que no hay: es la forma de que nadie busque en el catálogo lo que no está. */
 function selectorVozPropiaLight(e) {
   const lista = vocesLight(e.idioma);
-  const caja = h('div', { clase: 'campo' });
+  const caja = h('div', { clase: 'campo voz-del-encargo' });
   if (!lista) {
     caja.appendChild(h('div', { clase: 'pista' }, 'cargando tus voces…'));
     return caja;
@@ -10210,11 +10217,26 @@ function descripcionVozPegada(v, idioma) {
     h('span', { clase: 'meta' }, ' · '
       + (v.publica === false ? 'voz clonada · tuya · ' : '')
       + procedenciaDeVoz(v, idioma)),
-    v.nativa === false
+    !esNativaDe(v, idioma)
       ? h('div', { clase: 'meta aviso' },
         `No es nativa de ${nombreIdiomaLight(idioma)}: leerá con acento. `
         + 'Se puede usar igualmente.')
       : null);
+}
+
+/* SI LA VOZ ES NATIVA DE ESTE IDIOMA, calculado aquí y no leído de la ficha. El
+   `nativa` que trae la ficha es del idioma con el que se comprobó, y en el
+   formulario de crear el idioma se puede cambiar después: el aviso se quedaba
+   diciendo «no es nativa» del idioma anterior. Misma regla que el servidor
+   (`p4_voz._nativa_de_ficha`): una clonada es nativa de su idioma declarado, o
+   de cualquiera si no declara ninguno. */
+function esNativaDe(v, idioma) {
+  const clave = String(idioma || '').toLowerCase();
+  if (!clave) return true;
+  const declarado = String(v.idioma || '').toLowerCase();
+  if (v.publica === false) return !declarado || declarado === clave;
+  return declarado === clave
+    || (v.locales_nativos || []).some(l => String(l).toLowerCase().startsWith(`${clave}-`));
 }
 
 function selectorVozLight(ficha, voz, voces, guardar) {
