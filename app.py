@@ -1883,6 +1883,33 @@ def catalogo_voces_global(idioma: str = Query(default=None),
             "solo_nativas": bool(nativas or solo_nativas)}
 
 
+@app.get("/api/voces/{voz_id}")
+def voz_por_id(voz_id: str, idioma: str = Query(default=None)):
+    """UNA voz de Cartesia por su ID: la que se pega en un estilo.
+
+    Sirve para poner una voz que la rejilla no ensena (otra lengua, o una que
+    alguien guardo en la web de Cartesia: esas la API no las expone). No
+    sintetiza nada. Cada fallo con su codigo, para que la pantalla diga que
+    pasa: 400 sin forma de ID, 404 si Cartesia no la conoce, 503 sin clave y
+    502 para lo demas.
+    """
+    if PASOS_MODULOS is None:
+        raise ErrorApi(503, f"los pasos no se han podido cargar: {ERROR_PASOS}")
+    voz = PASOS_MODULOS.p4_voz
+    try:
+        ficha = voz.consultar_voz(voz_id, idioma=idioma)
+    except voz.VozIdInvalido as fallo:
+        raise ErrorApi(400, str(fallo))
+    except voz.VozNoEncontrada as fallo:
+        raise ErrorApi(404, str(fallo))
+    except voz.SinClaveCartesia as fallo:
+        raise ErrorApi(503, str(fallo))
+    # SystemExit tambien: el motor aborta asi (ver `catalogo_voces_global`)
+    except (Exception, SystemExit) as fallo:  # noqa: BLE001
+        raise ErrorApi(502, f"no se ha podido comprobar la voz: {fallo}")
+    return {"voz": ficha, "idioma": idioma}
+
+
 # ------------------------------------------------------------ voz descrita
 #
 # Elegir voz era rebuscar entre ochocientas fichas con nombres que no dicen nada
