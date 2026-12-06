@@ -49,6 +49,13 @@ el estilo obligaba a acordarse de cambiarlas en cada encargo.
 
 ---
 
+### Imágenes ahora o para mañana
+
+Al generar las imágenes de un vídeo se puede elegir **Generar ahora** (en
+directo) o **Generar para mañana** (por la Batch API de OpenAI: la mitad de
+precio, y llega en horas; hasta un día por oleada, y hay tantas oleadas como
+planos tenga el sitio más largo). Se puede cerrar la página mientras tanto.
+
 ## Ponerlo en un servidor (lo normal)
 
 Una línea en la consola del VPS, cinco minutos, y queda montado con su dirección,

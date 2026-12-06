@@ -37,3 +37,7 @@ node_modules/
 # NOTAS INTERNAS de quien lo desarrolla (estado, despliegues, cuentas): se
 # quedan en su maquina y no viajan en el repositorio publico.
 docs/RETOMAR.md
+
+# Salida de herramientas/probar_batch_imagen.py
+prueba_batch/
+prueba_directo/

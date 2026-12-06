@@ -70,6 +70,7 @@ import corrector  # noqa: E402
 import cta  # noqa: E402
 import encuadres  # noqa: E402
 import estadisticas  # noqa: E402
+import lote_imagenes  # noqa: E402
 import medios  # noqa: E402
 import moodboard  # noqa: E402
 # p2_brief por su tabla de nombres de idioma (la del generador de imagen va en
@@ -3212,7 +3213,7 @@ def _adoptar(nombre, p, firma=None, subcarpetas=("", "escenas", "storyboard", "r
 
 
 def _producir_imagen(nombre, prompt, referencias, destino, p, rehacer=False,
-                     tamano=None, prompt_seguro=None):
+                     tamano=None, prompt_seguro=None, lote=None):
     """Arte adoptado -> cache -> API. Devuelve como se resolvio y el coste.
 
     'rehacer' es el boton de "esta no me gusta": salta el arte adoptado y la
@@ -3252,6 +3253,12 @@ def _producir_imagen(nombre, prompt, referencias, destino, p, rehacer=False,
         medios.copiar(previa, destino)
         return {"origen": "adoptada", "firma": firma, "coste": 0.0,
                 "fuente": previa}
+    # LO QUE YA LLEGO POR BATCH EN ESTA TANDA ESTA PAGADO: ni «rehacer» lo
+    # vuelve a pedir, o cada oleada repetiria la anterior.
+    if lote is not None and firma in lote.recibidas and os.path.exists(cacheada):
+        medios.copiar(cacheada, destino)
+        return {"origen": "generada", "firma": firma, "envio": "batch",
+                "coste": lote.recibidas[firma]}
     if not rehacer:
         if previa:
             medios.copiar(previa, destino)
@@ -3260,6 +3267,13 @@ def _producir_imagen(nombre, prompt, referencias, destino, p, rehacer=False,
         if os.path.exists(cacheada):
             medios.copiar(cacheada, destino)
             return {"origen": "cache", "firma": firma, "coste": 0.0}
+
+    if lote is not None:
+        # por Batch no se llama aqui: se apunta y la cadena espera (la firma y
+        # la cache son las de siempre, que es lo que hace iguales los dos modos)
+        lote.pedir(nombre, firma, prompt, prompt_seguro, referencias,
+                   p["calidad"], tamano, cacheada)
+        raise lote_imagenes.PlanoEnBatch(nombre)
 
     imagen = medios.motor("imagen_openai/imagen.py")
     sin_cita = False
@@ -3505,7 +3519,8 @@ def _recolocar_escenas(carpeta, escenas):
     return informe
 
 def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
-                     forzar=False, notas_repaso=None, proyecto=None):
+                     forzar=False, notas_repaso=None, proyecto=None,
+                     lote=None):
     """Genera los planos y devuelve el coste. En fila o en cadenas paralelas.
 
     Por que cadenas y no planos sueltos
@@ -3562,6 +3577,7 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
         """Los planos de un set, en fila y arrastrando su propia continuidad."""
         previas = {}
         orden_cadena = []
+        en_vuelo = set()          # pedidos en esta oleada, o esperando a uno
         for escena in grupo:
             sid = escena["id"]
             uid = f"escena:{sid}"
@@ -3636,6 +3652,17 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
                          != _texto_clave(escena)))
                 with cerrojo:
                     resultados[uid] = ficha
+                continue
+
+            # POR BATCH: quien se apoya en un plano que aun no ha llegado
+            # espera a la oleada siguiente.
+            if lote is not None and en_vuelo and (
+                    escena.get("sigue_a") in en_vuelo
+                    or (not _sin_imagen(escena) and not escena.get("componente")
+                        and en_vuelo.intersection(
+                            continuidad_de(escena, orden_cadena, por_id)))):
+                en_vuelo.add(sid)
+                orden_cadena.append(sid)
                 continue
 
             if cartelas.sin_imagen(escena):
@@ -3731,9 +3758,16 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
                 # es la diferencia entre «adjunta lo de siempre» y «mira las
                 # imagenes y adjunta lo que la nota pide» (pasos/corrector.py).
                 if nota_texto and pedida and _corrector_activo(p):
-                    corregido = _corregir_con_agente(
-                        escena, plan, dirs, p, trabajo, notas_repaso, proyecto,
-                        nota_texto, avisar)
+                    # por Batch se corrige UNA vez: el corrector no da dos veces
+                    # el mismo texto, y otra firma seria otra imagen por oleada
+                    corregido = (lote.correcciones.get(sid)
+                                 if lote is not None else None)
+                    if corregido is None:
+                        corregido = _corregir_con_agente(
+                            escena, plan, dirs, p, trabajo, notas_repaso,
+                            proyecto, nota_texto, avisar)
+                    if lote is not None:
+                        lote.correcciones[sid] = corregido
                 if corregido and not corregido.get("error"):
                     escena_final = dict(escena, prompt=corregido["escena"],
                                         personajes=corregido["personajes"])
@@ -3764,23 +3798,29 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
                 # 14 planos con la firma SIN cambiar y su PNG en el banco,
                 # 0,55 $. Es el ultimo resto de la deduccion vieja que el
                 # comentario de `_generar_escenas` da por retirada.
-                meta = _producir_imagen(sid, prompt,
-                                        [r["ruta"] for r in referencias],
-                                        destino, p,
-                                        # y para la que SI se ha pedido,
-                                        # saltarse la cache: con el mismo
-                                        # prompt devolveria la que se acaba de
-                                        # rechazar
-                                        rehacer=(pedida and forzar
-                                                 and os.path.exists(destino)),
-                                        # al tamano del formato del video: un
-                                        # plano vertical se PIDE vertical, no
-                                        # se recorta de uno apaisado
-                                        tamano=tamano_imagen,
-                                        # solo si el filtro de seguridad
-                                        # rechaza el de verdad
-                                        prompt_seguro=_prompt_sin_narracion(
-                                            prompt, escena_final))
+                try:
+                    meta = _producir_imagen(sid, prompt,
+                                            [r["ruta"] for r in referencias],
+                                            destino, p,
+                                            # y para la que SI se ha pedido,
+                                            # saltarse la cache: con el mismo
+                                            # prompt devolveria la que se acaba de
+                                            # rechazar
+                                            rehacer=(pedida and forzar
+                                                     and os.path.exists(destino)),
+                                            # al tamano del formato del video: un
+                                            # plano vertical se PIDE vertical, no
+                                            # se recorta de uno apaisado
+                                            tamano=tamano_imagen,
+                                            # solo si el filtro de seguridad
+                                            # rechaza el de verdad
+                                            prompt_seguro=_prompt_sin_narracion(
+                                                prompt, escena_final),
+                                            lote=lote)
+                except lote_imagenes.PlanoEnBatch:
+                    en_vuelo.add(sid)
+                    orden_cadena.append(sid)
+                    continue
                 # en la ficha, para que la pasada siguiente sepa si se le pide
                 # lo mismo aunque esta no llegue a sellarse
                 meta = dict(meta, peticion=peticion)
@@ -3823,9 +3863,18 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
     # otro. Asi «en fila» y «a la vez» dejan de ser dos caminos distintos con dos
     # ordenes distintos, y la unica diferencia entre ellos es el reloj.
     grupos = _cadenas_por_set(escenas, orden)
+    por_id = {e["id"]: e for e in escenas}
+    if lote is not None:
+        # cuantas oleadas se esperan: los planos sin imagen del sitio mas largo
+        lote.estimar(max((sum(
+            1 for e in g if not _sin_imagen(e) and not e.get("componente")
+            and not os.path.exists(os.path.join(dirs["escenas"], e["id"] + ".png")))
+            for g in grupos), default=0))
     if cadenas <= 1:
         for grupo in grupos:
             una_cadena(grupo)
+        if lote is not None:
+            lote.cerrar_pasada()
         return estado["coste"]
 
     avisar(0.34, f"{len(grupos)} cadenas de planos, {cadenas} a la vez")
@@ -3835,6 +3884,8 @@ def _generar_escenas(plan, dirs, p, trabajo, toca, unidades, resultados, avisar,
     with ThreadPoolExecutor(max_workers=cadenas) as pool:
         for tarea in [pool.submit(una_cadena, g) for g in grupos]:
             tarea.result()
+    if lote is not None:
+        lote.cerrar_pasada()
     return estado["coste"]
 
 
@@ -4592,7 +4643,7 @@ MOTOR_CAMBIOS = {
        "misma imagen, de principio a fin",
 }
 
-OPCIONES_EJECUCION = ("solo_assets", "replantear", "rehacer", "tipos")
+OPCIONES_EJECUCION = ("solo_assets", "replantear", "rehacer", "tipos", "lote")
 
 
 def _anotar_tiempo(paso, arranque, hechas, detalle=None, proyecto=None):
@@ -4627,7 +4678,7 @@ def _anotar_tiempo(paso, arranque, hechas, detalle=None, proyecto=None):
 
 
 def ejecutar(proyecto, params, avisar=None, unidades=None, solo_assets=False,
-             replantear=False, rehacer=False, tipos=None, previo=None):
+             replantear=False, rehacer=False, tipos=None, previo=None, lote=None):
     """Construye assets y escenas. Si unidades no es None, solo esas.
 
     Con solo_assets se para despues de los assets (sets, reparto, mapas y
@@ -4807,7 +4858,7 @@ def ejecutar(proyecto, params, avisar=None, unidades=None, solo_assets=False,
     coste = _generar_escenas(plan, dirs, p, trabajo, toca, unidades,
                              resultados, avisar, forzar=rehacer,
                              notas_repaso=_notas_del_repaso(proyecto),
-                             proyecto=proyecto)
+                             proyecto=proyecto, lote=lote)
 
     avisar(0.96, "comprobando que no hay planos repetidos")
     # Los que comparten imagen A PROPOSITO salen del PLAN: la segunda mitad de
