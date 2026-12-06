@@ -107,6 +107,7 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 | `POST` | `/api/proyectos/{pid}/voz/previsualizar` | Sintetiza unos segundos con estos mandos de voz para escucharlos. |
 | `POST` | `/api/proyectos/{pid}/voz/secciones/{seccion_id}/regrabar` | Regraba una seccion de la toma, con microcambio si se pide. |
 | `GET` | `/api/voces` | Catalogo de voces de Cartesia, sin atarlo a ningun proyecto. |
+| `GET` | `/api/voces/{voz_id}` | UNA voz de Cartesia por su ID: la que se pega en un estilo. |
 
 ## Catálogo, escenarios y piezas
 
@@ -261,4 +262,4 @@ Reglas que valen para toda la API y no se repiten en cada fila:
 
 ---
 
-**147 endpoints.** Escrito por `generar_api.py` desde `app.py`.
+**148 endpoints.** Escrito por `generar_api.py` desde `app.py`.

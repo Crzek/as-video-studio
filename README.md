@@ -33,6 +33,14 @@ canal: unas imágenes de referencia con sus indicaciones (cómo se dibuja), cóm
 cuenta (el tono), cada cuánto corta el vídeo (el ritmo), quién lo locuta y en qué
 idioma. Se escribe una vez y cada vídeo nace con él puesto.
 
+La voz se elige describiéndola, entre tus voces clonadas o en el catálogo de las
+nativas del idioma. Para cualquier otra (una que hayas guardado en la web de
+Cartesia, o una de otro idioma), abre la voz en [play.cartesia.ai](https://play.cartesia.ai),
+copia su ID y pégalo en «O cualquier voz de Cartesia, por su ID»: está al crear el
+estilo y, en uno ya creado, dentro del desplegable de la voz. El estudio comprueba
+el ID antes de usarlo, y avisa si la voz no es nativa del idioma del estilo. Las
+voces guardadas no se pueden listar porque la API de Cartesia no las da.
+
 **Un VÍDEO** es lo que cambia cada vez: cómo se llama, cuánto dura, el material
 del que salen los hechos, las indicaciones de cómo contarlo, y las llamadas a la
 acción de ESE vídeo. Las llamadas a la acción se deciden vídeo por vídeo a

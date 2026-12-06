@@ -566,6 +566,153 @@ def prueba_cache_por_clave():
                 fh.write(guardado)
 
 
+def prueba_voz_por_id():
+    """UNA VOZ SUELTA, POR SU ID: la que se pega en el estilo.
+
+    Sin red: en simulado se busca en las voces base, y fuera de simulado se
+    sustituye `requests.get` por un Cartesia de mentira que contesta lo que se
+    le pide. Lo que se comprueba es el reparto de errores --que la pantalla
+    pueda decir «ese ID no existe» y no un 500-- y que la ficha entienda los
+    dos formatos de la API.
+    """
+    print("\n[10c] una voz por su ID")
+    falla(lambda: p4_voz.consultar_voz("hola mundo"),
+          "un texto sin forma de ID se rechaza", p4_voz.VozIdInvalido)
+    falla(lambda: p4_voz.consultar_voz(""),
+          "un ID vacio se rechaza", p4_voz.VozIdInvalido)
+
+    base = p4_voz.VOCES_BASE[0]
+    ficha = p4_voz.consultar_voz(base["id"], "es")
+    igual(ficha["id"], base["id"], "en simulado encuentra una voz conocida")
+    falla(lambda: p4_voz.consultar_voz("00000000-voz-que-no-existe"),
+          "en simulado, un ID desconocido es VozNoEncontrada",
+          p4_voz.VozNoEncontrada)
+
+    # Los dos formatos de Cartesia: el de la version que pide el estudio y el
+    # de la 2026-08-14, sin `is_public` ni `locales`.
+    vieja = p4_voz._ficha_voz({"id": "a", "name": "A", "is_public": False,
+                               "locales": [{"locale": "es-ES", "is_native": True}]})
+    nueva = p4_voz._ficha_voz({"id": "b", "name": "B", "is_owner": True,
+                               "access": "private",
+                               "accents": [{"accent": "x", "locale": "es-ES",
+                                            "is_native": True}]})
+    publica = p4_voz._ficha_voz({"id": "c", "name": "C", "is_owner": False,
+                                 "access": "public"})
+    comprobar(not vieja["publica"] and not nueva["publica"],
+              "una voz propia se reconoce con is_public y con is_owner")
+    comprobar(publica["publica"], "una del catalogo, con is_owner=false, es publica")
+    igual(nueva["locales_nativos"], ["es-ES"], "los acentos del formato nuevo "
+                                               "cuentan como locales")
+
+    class Respuesta:
+        def __init__(self, codigo, cuerpo):
+            self.status_code, self._cuerpo = codigo, cuerpo
+            self.text = json.dumps(cuerpo)
+
+        def json(self):
+            return self._cuerpo
+
+    contestar = {}
+    pedidas = []
+
+    def falso_get(url, headers=None, timeout=None):
+        pedidas.append(url)
+        return contestar["respuesta"]
+
+    real_get, real_hay = p4_voz.requests.get, p4_voz._hay_clave
+    real_motor = p4_voz.motor
+    simular = os.environ.get("ESTUDIO_SIMULAR")
+
+    class MotorFalso:
+        API_VERSION = "2025-04-16"
+
+        @staticmethod
+        def cargar_api_key():
+            return "clave-de-prueba"
+
+    try:
+        os.environ["ESTUDIO_SIMULAR"] = "0"
+        p4_voz.requests.get = falso_get
+        p4_voz.motor = MotorFalso()
+        p4_voz._hay_clave = lambda: True
+
+        contestar["respuesta"] = Respuesta(200, {
+            "id": "voz-inglesa-123", "name": "Brit", "language": "en",
+            "country": "GB", "is_public": True,
+            "locales": [{"locale": "en-GB", "is_native": True},
+                        {"locale": "es-ES", "is_native": False}]})
+        ficha = p4_voz.consultar_voz("voz-inglesa-123", "es")
+        igual(ficha["nombre"], "Brit", "con 200 devuelve la ficha")
+        comprobar(pedidas and pedidas[-1].endswith("/voices/voz-inglesa-123"),
+                  "pregunta por esa voz y no por el catalogo")
+        igual(ficha["nativa"], False, "una voz inglesa no es nativa del espanol")
+        igual(p4_voz.consultar_voz("voz-inglesa-123", "en")["nativa"], True,
+              "pero si del ingles")
+
+        contestar["respuesta"] = Respuesta(200, {"id": "mia-12345", "name": "Mia",
+                                                  "is_public": False})
+        igual(p4_voz.consultar_voz("mia-12345", "es")["nativa"], True,
+              "una clonada sin idioma declarado cuenta como nativa")
+
+        contestar["respuesta"] = Respuesta(404, {"error": "not found"})
+        falla(lambda: p4_voz.consultar_voz("no-existe-123"),
+              "un 404 de Cartesia es VozNoEncontrada", p4_voz.VozNoEncontrada)
+
+        contestar["respuesta"] = Respuesta(500, {"error": "boom"})
+        falla(lambda: p4_voz.consultar_voz("cualquiera-123"),
+              "otro fallo de Cartesia es RuntimeError", RuntimeError)
+
+        antes = len(pedidas)
+        p4_voz._hay_clave = lambda: False
+        falla(lambda: p4_voz.consultar_voz("cualquiera-123"),
+              "sin clave es SinClaveCartesia", p4_voz.SinClaveCartesia)
+        igual(len(pedidas), antes, "y sin clave no se pregunta nada")
+    finally:
+        p4_voz.requests.get, p4_voz._hay_clave = real_get, real_hay
+        p4_voz.motor = real_motor
+        if simular is None:
+            os.environ.pop("ESTUDIO_SIMULAR", None)
+        else:
+            os.environ["ESTUDIO_SIMULAR"] = simular
+
+
+def prueba_voz_fija_fuera_del_catalogo():
+    """UNA VOZ PEGADA QUE EL CATALOGO DEL IDIOMA NO TRAE sigue valiendo al crear.
+
+    Al crear un estilo con la voz puesta a mano, `voz_descrita` la exige dentro
+    del catalogo que le pasa al agente. Una voz inglesa pegada en un estilo en
+    espanol no esta en el catalogo espanol: sin preguntar por ella sola, crear
+    el estilo fallaba con «no esta en el catalogo».
+    """
+    print("\n[10d] una voz fija que no esta en el catalogo del idioma")
+    import voz_descrita                                       # noqa: PLC0415
+    real_listar, real_consultar = p4_voz.listar_voces, p4_voz.consultar_voz
+    espanola = {"id": "es-voz-0001", "nombre": "Lucia", "publica": True,
+                "nativa": True, "descripcion": ""}
+    inglesa = {"id": "en-voz-0001", "nombre": "Brit", "publica": True,
+               "nativa": False, "descripcion": "British narrator"}
+
+    def consultar(voz_id, idioma=None):
+        if voz_id == inglesa["id"]:
+            return dict(inglesa)
+        raise p4_voz.VozNoEncontrada("no")
+
+    try:
+        p4_voz.listar_voces = lambda *a, **k: [dict(espanola)]
+        p4_voz.consultar_voz = consultar
+        texto, ids, nombres = voz_descrita._voces_para_instruccion("es", inglesa["id"])
+        comprobar(inglesa["id"] in ids, "la voz pegada entra en la lista del agente")
+        igual(nombres.get(inglesa["id"]), "Brit", "con su nombre")
+        comprobar("[no nativa]" in texto, "y marcada como no nativa")
+        _, ids, _ = voz_descrita._voces_para_instruccion("es", "no-existe-0001")
+        comprobar("no-existe-0001" not in ids,
+                  "una que Cartesia no conoce no entra (y proponer lo dice)")
+        _, ids, _ = voz_descrita._voces_para_instruccion("es", espanola["id"])
+        igual(ids, {espanola["id"]}, "una del catalogo no pregunta nada aparte")
+    finally:
+        p4_voz.listar_voces, p4_voz.consultar_voz = real_listar, real_consultar
+
+
 def prueba_catalogo_voces(con_red):
     print("\n[10] catalogo de voces")
     if not con_red:
@@ -708,6 +855,8 @@ def main():
         prueba_paso5(proyecto, estado, salidas)
         prueba_regrabacion_completa(proyecto)
         prueba_cache_por_clave()
+        prueba_voz_por_id()
+        prueba_voz_fija_fuera_del_catalogo()
         prueba_catalogo_voces(con_red)
         if con_red:
             prueba_llamada_real(base)

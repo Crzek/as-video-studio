@@ -2258,6 +2258,15 @@ button.avisa:hover:not(:disabled) { border-color: var(--aviso); }
 }
 .voz .nativa.propia { background: var(--acento, #c9a35a); color: #111; }
 
+/* una voz por su ID (`campoIdDeVozLight`): el campo, su comprobación y la
+   voz puesta. En el panel de la cuadrícula va separada de las celdas. */
+.id-de-voz { margin-top: 12px; }
+.panel-voces .id-de-voz { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--linea); }
+.id-de-voz .fila { gap: 8px; flex-wrap: nowrap; }
+.entrada-id-voz { flex: 1; min-width: 0; font-family: var(--mono, monospace); font-size: 12px; }
+.voz-pegada { margin-top: 5px; min-width: 0; }
+.voz-pegada .meta.aviso { margin-top: 3px; }
+
 /* LA CAJA DE LO QUE SE REFRESCA SOLO (`enVivo` en app.js): la barra de
    progreso y la pastilla del coste se vuelven a pintar cada medio segundo sin
    tocar el resto de la pantalla. `display: contents` la borra de la

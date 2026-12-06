@@ -1224,13 +1224,26 @@ VOCES_BASE = [
 
 
 def _ficha_voz(cruda):
+    """La ficha de una voz, con lo que haga falta de la respuesta de Cartesia.
+
+    ENTIENDE LOS DOS FORMATOS. El estudio pide la version `2025-04-16` de la API
+    (`motor.API_VERSION`), que trae `is_public` y `locales`. La version
+    `2026-08-14` ya no trae ninguno de los dos: dice de quien es la voz con
+    `is_owner` y sus acentos con `accents` (mismos `locale` e `is_native`). Si
+    algun dia se sube la version, el desplegable de clonadas no se queda vacio
+    en silencio.
+    """
     locales, nativos = [], []
-    for entrada in (cruda.get("locales") or []):
+    for entrada in (cruda.get("locales") or cruda.get("accents") or []):
         if not isinstance(entrada, dict) or not entrada.get("locale"):
             continue
         locales.append(entrada["locale"])
         if entrada.get("is_native"):
             nativos.append(entrada["locale"])
+    if "is_owner" in cruda:
+        publica = not cruda.get("is_owner")
+    else:
+        publica = bool(cruda.get("is_public", True))
     return {
         "id": cruda.get("id"),
         "nombre": cruda.get("name") or cruda.get("id"),
@@ -1241,7 +1254,7 @@ def _ficha_voz(cruda):
         "locales": locales,
         "locales_nativos": nativos,
         "pro": bool(cruda.get("is_pro")),
-        "publica": bool(cruda.get("is_public", True)),
+        "publica": publica,
     }
 
 
@@ -1417,6 +1430,102 @@ def listar_voces(idioma=None, refrescar=False, solo_nativas=False):
                    "clave": huella, "voces": fichas}, fh, ensure_ascii=False,
                   indent=2)
     return _filtrar_idioma(copy.deepcopy(fichas), idioma, solo_nativas)
+
+
+# ------------------------------------------------- una voz suelta, por su ID
+#
+# Para poner en un estilo una voz que el catalogo no ensena: una de otro idioma
+# (la rejilla solo pide las nativas) o una que alguien guardo en la web de
+# Cartesia. Esas guardadas NO se pueden leer: `GET /voices` solo filtra por
+# `is_owner`, no hay nada de favoritas. Por eso se pega el ID.
+
+#: La misma forma que acepta `presets_light` para `voz_id`. Lo que no la cumple
+#: no sale a la red.
+FORMA_ID_VOZ = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+class VozIdInvalido(ValueError):
+    """El texto no tiene forma de ID de voz."""
+
+
+class VozNoEncontrada(LookupError):
+    """Cartesia no conoce ese ID (o no se puede usar con esta clave)."""
+
+
+class SinClaveCartesia(RuntimeError):
+    """No hay clave de Cartesia configurada."""
+
+
+def _nativa_de_ficha(ficha, idioma):
+    """Si la voz es nativa de ese idioma, con la misma regla que el catalogo.
+
+    Una propia (clonada) suele llegar sin `locales`: cuenta como nativa de su
+    idioma declarado, o de cualquiera si no declara ninguno -- igual que en
+    `_filtrar_idioma`.
+    """
+    if not idioma:
+        return True
+    clave = str(idioma).strip().lower()
+    if not ficha.get("publica", True):
+        declarado = (ficha.get("idioma") or "").lower()
+        return not declarado or declarado == clave
+    return _nativa_en(ficha, clave)
+
+
+def consultar_voz(voz_id, idioma=None):
+    """La ficha de UNA voz de Cartesia, preguntada por su ID. -> ficha
+
+    `GET /voices/{id}`: no sintetiza nada y no cuesta dinero. La ficha es la
+    misma que da el catalogo, mas `nativa` respecto a `idioma`.
+
+    Lanza VozIdInvalido (sin salir a la red), SinClaveCartesia,
+    VozNoEncontrada o RuntimeError para cualquier otro fallo de Cartesia.
+    En simulado no sale a la red: busca en lo cacheado y en las voces base.
+    """
+    voz_id = str(voz_id or "").strip()
+    if not FORMA_ID_VOZ.match(voz_id):
+        raise VozIdInvalido("eso no parece un ID de voz de Cartesia")
+
+    if simulado():
+        conocidas = copy.deepcopy(VOCES_BASE)
+        if os.path.exists(RUTA_CACHE_VOCES):
+            try:
+                with open(RUTA_CACHE_VOCES, "r", encoding="utf-8") as fh:
+                    conocidas = (json.load(fh).get("voces") or []) + conocidas
+            except ValueError:
+                pass
+        ficha = next((copy.deepcopy(v) for v in conocidas if v.get("id") == voz_id),
+                     None)
+        if ficha is None:
+            raise VozNoEncontrada(f"ninguna voz de Cartesia tiene el ID {voz_id}")
+    else:
+        # `_hay_clave` se traga el SystemExit del motor: sin esto, la falta de
+        # clave subia como un 500 sin texto (ver `listar_voces`).
+        if not _hay_clave():
+            raise SinClaveCartesia("falta la clave de Cartesia: ponla en "
+                                   "Configuración")
+        cabeceras = {"X-API-Key": motor.cargar_api_key(),
+                     "Cartesia-Version": motor.API_VERSION}
+        try:
+            respuesta = requests.get(API_VOCES + voz_id, headers=cabeceras,
+                                     timeout=30)
+        except requests.RequestException as fallo:
+            raise RuntimeError(f"no se ha podido hablar con Cartesia: {fallo}")
+        if respuesta.status_code == 404:
+            raise VozNoEncontrada(f"ninguna voz de Cartesia tiene el ID {voz_id}, "
+                                  "o no se puede usar con esta clave")
+        if respuesta.status_code != 200:
+            raise RuntimeError(f"Cartesia /voices/{voz_id} HTTP "
+                               f"{respuesta.status_code}: {respuesta.text[:200]}")
+        try:
+            cruda = respuesta.json()
+        except ValueError:
+            raise RuntimeError("Cartesia ha respondido algo que no es JSON")
+        ficha = _ficha_voz(cruda if isinstance(cruda, dict) else {})
+        if not ficha.get("id"):
+            raise RuntimeError("Cartesia ha respondido una voz sin ID")
+    ficha["nativa"] = _nativa_de_ficha(ficha, idioma)
+    return ficha
 
 
 if __name__ == "__main__":
