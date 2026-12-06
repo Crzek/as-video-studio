@@ -983,6 +983,128 @@ def _sin_saldo(respuesta):
             or "exceeded your current quota" in texto)
 
 
+# ------------------------------------------------------------------ Batch API
+#
+# Las MISMAS peticiones que `generar`, mandadas en un fichero y recogidas horas
+# despues a mitad de precio. Aqui solo esta el transporte: que se pide, cuando y
+# donde se guarda lo decide `pasos/lote_imagenes.py`.
+
+API_BASE = "https://api.openai.com/v1"
+#: Un batch declara UN endpoint, y el fichero tiene un tope de 200 MB.
+MAX_BYTES_BATCH = 180 * 1024 * 1024
+MAX_LINEAS_BATCH = 1000
+ESTADOS_FINALES = ("completed", "failed", "expired", "cancelled")
+
+
+def _data_url(ruta):
+    with open(ruta, "rb") as fh:
+        return "data:image/png;base64," + base64.b64encode(fh.read()).decode("ascii")
+
+
+def linea_batch(peticion):
+    """(endpoint, linea JSONL) de {id, prompt, referencias, calidad, tamano}."""
+    cuerpo = {"model": MODELO, "prompt": peticion["prompt"],
+              "size": TAMANOS[peticion.get("tamano") or "apaisado"],
+              "quality": peticion.get("calidad") or "low", "n": 1}
+    referencias = list(peticion.get("referencias") or [])
+    endpoint = "/v1/images/generations"
+    if referencias:
+        # en base64 y no por file_id: con gpt-image-2 los ids han dado 401
+        endpoint = "/v1/images/edits"
+        cuerpo["images"] = [{"image_url": _data_url(r)} for r in referencias]
+    return endpoint, json.dumps({"custom_id": peticion["id"], "method": "POST",
+                                 "url": endpoint, "body": cuerpo}) + "\n"
+
+
+def trozos_batch(peticiones):
+    """Las peticiones repartidas en ficheros: [(endpoint, jsonl, [ids])]."""
+    abiertos, hechos = {}, []
+    for peticion in peticiones:
+        endpoint, linea = linea_batch(peticion)
+        trozo = abiertos.get(endpoint)
+        if trozo and (trozo["bytes"] + len(linea) > MAX_BYTES_BATCH
+                      or len(trozo["ids"]) >= MAX_LINEAS_BATCH):
+            hechos.append(trozo)
+            trozo = None
+        if not trozo:
+            trozo = abiertos[endpoint] = {"endpoint": endpoint, "lineas": [],
+                                          "ids": [], "bytes": 0}
+        trozo["lineas"].append(linea)
+        trozo["ids"].append(peticion["id"])
+        trozo["bytes"] += len(linea)
+    return [(t["endpoint"], "".join(t["lineas"]), t["ids"])
+            for t in hechos + list(abiertos.values())]
+
+
+def cuenta_de_batch(huella=None):
+    """La cuenta con la que se crea un batch, o la que creo uno ya enviado."""
+    if huella:
+        for cuenta in _cuentas():
+            if _huella_de(cuenta.clave) == huella:
+                return cuenta
+        raise RuntimeError("la cuenta de OpenAI con la que se envio este batch ya "
+                           "no esta en Configuracion > Claves")
+    return _elegir_cuenta(1)
+
+
+def huella_de_cuenta(cuenta):
+    return _huella_de(cuenta.clave)
+
+
+class ErrorPasajero(RuntimeError):
+    """Un corte de red o un tropiezo de OpenAI: se arregla volviendo a probar."""
+
+
+def _api(metodo, ruta, cuenta, **kwargs):
+    try:
+        r = requests.request(metodo, API_BASE + ruta, timeout=600,
+                             headers={"Authorization": f"Bearer {cuenta.clave}"},
+                             **kwargs)
+    except requests.RequestException as fallo:
+        raise ErrorPasajero(f"Batch API sin conexion: {fallo}") from fallo
+    if r.status_code >= 300:
+        if _sin_saldo(r):
+            raise SinSaldo("la cuenta de OpenAI se ha quedado sin credito")
+        if r.status_code in (408, 409, 429) or r.status_code >= 500:
+            raise ErrorPasajero(f"Batch API HTTP {r.status_code}: {r.text[:300]}")
+        raise RuntimeError(f"Batch API HTTP {r.status_code}: {r.text[:300]}")
+    return r
+
+
+def crear_batch(endpoint, jsonl, cuenta, metadata):
+    fichero = _api("POST", "/files", cuenta, data={"purpose": "batch"},
+                   files={"file": ("lote.jsonl", jsonl.encode("utf-8"))}).json()
+    return _api("POST", "/batches", cuenta, json={
+        "input_file_id": fichero["id"], "endpoint": endpoint,
+        "completion_window": "24h", "metadata": metadata}).json()
+
+
+def consultar_batch(batch_id, cuenta):
+    return _api("GET", f"/batches/{batch_id}", cuenta).json()
+
+
+def buscar_batch(marca, cuenta):
+    """El id del batch que lleva esa marca en su metadata, o None."""
+    for ficha in _api("GET", "/batches?limit=100", cuenta).json().get("data") or []:
+        if (ficha.get("metadata") or {}).get("marca") == marca:
+            return ficha["id"]
+    return None
+
+
+def cancelar_batch(batch_id, cuenta):
+    _api("POST", f"/batches/{batch_id}/cancel", cuenta)
+
+
+def resultados_batch(ficha, cuenta):
+    """Las lineas de un batch terminado: salida y errores, juntas."""
+    for campo in ("output_file_id", "error_file_id"):
+        if ficha.get(campo):
+            texto = _api("GET", f"/files/{ficha[campo]}/content", cuenta).text
+            for linea in texto.splitlines():
+                if linea.strip():
+                    yield json.loads(linea)
+
+
 def generar_lote(trabajos, *, concurrencia=4):
     """Ejecuta trabajos en paralelo. Cada trabajo es un dict con 'prompt',
     'referencias', 'destino' y opcionalmente 'quality'.

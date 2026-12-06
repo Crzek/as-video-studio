@@ -672,6 +672,21 @@ def probar_voz(cliente, pid):
        "el catalogo de voces no viene vacio")
     ok(all("id" in v for v in datos["voces"]), "cada voz trae su id")
 
+    # UNA VOZ POR SU ID (la que se pega en un estilo). El servidor corre en
+    # simulado: busca en lo cacheado y en las voces base, sin red.
+    conocida = datos["voces"][0]["id"]
+    respuesta, datos = cliente.get(f"/api/voces/{conocida}", params={"idioma": "es"})
+    igual(respuesta.status_code, 200, "GET de una voz conocida responde 200")
+    igual((datos.get("voz") or {}).get("id"), conocida, "y devuelve su ficha")
+    ok("nativa" in (datos.get("voz") or {}), "con si es nativa del idioma pedido")
+    respuesta, datos = cliente.get("/api/voces/no-es-de-nadie-0000")
+    igual(respuesta.status_code, 404, "un ID que Cartesia no conoce da 404")
+    ok("ninguna voz" in (datos.get("error") or ""), "diciendo que no es de ninguna voz")
+    respuesta, _ = cliente.get("/api/voces/corto")
+    igual(respuesta.status_code, 400, "un texto sin forma de ID da 400")
+    respuesta, datos = cliente.get("/api/voces", params={"idioma": "es"})
+    igual(respuesta.status_code, 200, "y el catalogo entero sigue en su ruta")
+
     respuesta, datos = cliente.post(f"/api/proyectos/{pid}/voz/previsualizar",
                                     {"params": {"preset": "documental_sobrio"},
                                      "segundos": 8})
@@ -5144,6 +5159,37 @@ def probar_cero_cartelas_tambien_es_decidir():
         shutil.rmtree(carpeta, ignore_errors=True)
 
 
+def probar_los_errores_de_una_voz_por_id():
+    """`GET /api/voces/{id}` dice POR QUE no hay voz, cada fallo con su codigo.
+
+    El 503 (sin clave) y el 502 (Cartesia falla) no salen de un servidor en
+    simulado, que no sale a la red. Se corren en proceso, con una consulta de
+    mentira que lanza lo que haria la de verdad.
+    """
+    seccion("UNA VOZ POR SU ID: CADA FALLO CON SU CODIGO")
+    sys.path.insert(0, RAIZ_ESTUDIO)
+    import app as servidor                                    # noqa: PLC0415
+    voz = servidor.PASOS_MODULOS.p4_voz
+    original = voz.consultar_voz
+    casos = [(voz.VozIdInvalido("x"), 400), (voz.VozNoEncontrada("x"), 404),
+             (voz.SinClaveCartesia("falta la clave"), 503),
+             (RuntimeError("Cartesia HTTP 500"), 502),
+             (SystemExit("No encuentro CARTESIA_API_KEY"), 502)]
+    try:
+        for fallo, codigo in casos:
+            def lanzar(*_a, _fallo=fallo, **_k):
+                raise _fallo
+            voz.consultar_voz = lanzar
+            try:
+                servidor.voz_por_id("una-voz-cualquiera", idioma="es")
+                obtenido = 200
+            except servidor.ErrorApi as error:
+                obtenido = error.codigo
+            igual(obtenido, codigo, f"{type(fallo).__name__} sale como {codigo}")
+    finally:
+        voz.consultar_voz = original
+
+
 def main():
     parser = argparse.ArgumentParser(description="Prueba del servicio HTTP")
     parser.add_argument("--conservar", action="store_true",
@@ -5226,6 +5272,7 @@ def main():
         probar_retomar_un_estilo_a_medias(cliente)
         probar_el_video_nuevo_trae_lo_suyo(cliente)
         probar_cero_cartelas_tambien_es_decidir()
+        probar_los_errores_de_una_voz_por_id()
     finally:
         parar(proceso)
         if not argumentos.conservar:

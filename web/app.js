@@ -368,6 +368,7 @@ const API = {
     + (paso ? `?paso=${paso}&limite=300` : '?limite=300'),
   previsualizar: pid => `${BASE}/api/proyectos/${encodeURIComponent(pid)}/voz/previsualizar`,
   voces: (idioma, nativas) => `${BASE}/api/voces?idioma=${idioma || ''}&nativas=${nativas ? 1 : 0}`,
+  voz: (id, idioma) => `${BASE}/api/voces/${encodeURIComponent(id)}?idioma=${encodeURIComponent(idioma || '')}`,
   presets: () => `${BASE}/api/presets`,
   trabajo: tid => `${BASE}/api/trabajos/${tid}`,
   eventos: tid => `${BASE}/api/trabajos/${tid}/eventos`,
@@ -4798,6 +4799,7 @@ APP.light = {
   encargo: null,        // el formulario a medio rellenar
   feedback: {},         // parte -> lo escrito en su caja
   escuchas: {},         // preset -> url de su ultima escucha de voz
+  fichasVoz: {},        // id -> ficha de una voz comprobada por su ID
 };
 
 function encargoLight() {
@@ -6607,14 +6609,14 @@ async function refrescarFichasLight() {
    (`POST /api/proyectos/{pid}/generar`), no encadenada desde aquí: encadenar en
    el navegador se rompe al recargar la página, justo en un flujo pensado para
    dejarlo generando y mirarlo desde el móvil. */
-async function lanzarTandaLight(tanda, modo) {
+async function lanzarTandaLight(tanda, modo, envio) {
   const v = APP.light.video;
   if (!v.pid) return;
   limpiarError(CLAVE_VIDEO_LIGHT);
   try {
     const datos = await pedir(`${API.proyecto(v.pid)}/generar`, {
       method: 'POST',
-      cuerpo: { tanda, modo: modo || 'pendientes' },
+      cuerpo: { tanda, modo: modo || 'pendientes', envio: envio || 'directo' },
     });
     v.plan = datos.plan || null;
     const tid = datos.trabajo_id || (datos.trabajo || {}).id;
@@ -6795,6 +6797,15 @@ function restanteTandaLight(trabajo, avance) {
  * y una frase que se arma en dos lados se separa en cuanto alguien toque una:
  * la de la barra diria «3 tareas» y la del tooltip «tres tareas». Se arma aqui
  * y se reparte. */
+/* El precio que va dentro de cada boton de imagenes, segun como se pidan. */
+function precioImagenesLight(envio) {
+  const coste = (((APP.light.video.planes || {}).video) || {}).coste || {};
+  const usd = envio === 'batch' ? coste.usd_por_generar_batch
+    : coste.usd_por_generar;
+  return usd ? ` · ≈ ${Number(usd).toFixed(2)} $` : '';
+}
+
+
 function textoDelPlan(tanda) {
   const plan = (APP.light.video.planes || {})[tanda];
   if (!plan) return '';
@@ -7485,8 +7496,18 @@ function pieLight() {
         disabled: corriendo || !hayAudio || (hayVideo && !obsoleto)
                   || quedaVideo === false,
         onclick: () => lanzarTandaLight('video'),
-      }, (hayVideo && obsoleto) ? 'Poner al día las imágenes'
-         : 'Generar imágenes')),
+      }, ((hayVideo && obsoleto) ? 'Poner al día ahora' : 'Generar ahora')
+         + precioImagenesLight('directo'))),
+    conAyuda('Las mismas imágenes por la Batch API de OpenAI: cuestan la mitad '
+        + 'y llegan en horas (hasta un día por oleada). Puedes cerrar la página.',
+      h('button', {
+        clase: 'mini',
+        disabled: corriendo || !hayAudio || (hayVideo && !obsoleto)
+                  || quedaVideo === false,
+        onclick: () => lanzarTandaLight('video', 'pendientes', 'batch'),
+      }, ((hayVideo && obsoleto) ? 'Poner al día para mañana'
+                                 : 'Generar para mañana')
+         + precioImagenesLight('batch'))),
     /* LA PASTILLA SOLO SI ESTE BOTON TIENE ALGO QUE HACER.
        Miraba el estado de los pasos y el boton mira el PLAN, y no son lo
        mismo: regenerar las capas deja el MP4 viejo --y eso es verdad-- pero la
@@ -9416,7 +9437,14 @@ function vistaCrearLight() {
   cajas.appendChild(bloqueLight('🌐 Idioma', 'se cambia luego sin regenerar nada',
     campoSelect('', e.idioma,
       idiomasLight().map(i => ({ valor: i.valor, nombre: i.nombre })),
-      v => { e.idioma = v; tocarEncargoLight(); })));
+      v => {
+        e.idioma = v;
+        tocarEncargoLight();
+        /* LA VOZ DEPENDE DEL IDIOMA: qué clonadas hay y si la pegada es nativa.
+           Sin repintarla se quedaba diciendo lo del idioma anterior. */
+        const voz = document.querySelector('.voz-del-encargo');
+        if (voz) voz.replaceWith(selectorVozPropiaLight(e));
+      })));
 
   caja.appendChild(cajas);
   caja.appendChild(pieDeCreacion());
@@ -10103,31 +10131,131 @@ function vocesLight(idioma) {
    que no hay: es la forma de que nadie busque en el catálogo lo que no está. */
 function selectorVozPropiaLight(e) {
   const lista = vocesLight(e.idioma);
-  const caja = h('div', { clase: 'campo' });
+  const caja = h('div', { clase: 'campo voz-del-encargo' });
   if (!lista) {
     caja.appendChild(h('div', { clase: 'pista' }, 'cargando tus voces…'));
     return caja;
   }
   const propias = lista.filter(v => v.publica === false);
+  /* LA PEGADA POR SU ID se queda aunque no sea de las clonadas ni del idioma:
+     es justo para lo que está. Lo que se borra es una clonada que ya no está
+     en la lista (otra cuenta, otro idioma). */
+  const pegada = (e.voz_id && !propias.some(v => v.id === e.voz_id)
+    && APP.light.fichasVoz[e.voz_id]) || null;
+  if (e.voz_id && !pegada && !propias.some(v => v.id === e.voz_id)) e.voz_id = '';
+  // solo esta caja: repintar el formulario entero lo sube arriba del todo
+  const repintar = () => caja.replaceWith(selectorVozPropiaLight(e));
+  const poner = id => { e.voz_id = id; tocarEncargoLight(); repintar(); };
+
   if (!propias.length) {
     caja.appendChild(h('div', { clase: 'pista' },
       'No hay voces clonadas en esta cuenta de Cartesia: la voz se elige por la '
       + 'descripción de arriba. Si clonas una, aparecerá aquí.'));
-    return caja;
+  } else {
+    caja.appendChild(h('label', {}, 'Tus voces (clonadas)'));
+    caja.appendChild(h('select', { onchange: ev => poner(ev.target.value) },
+      h('option', { value: '', selected: !e.voz_id },
+        '— que la elija por la descripción —'),
+      ...propias.map(v => h('option', { value: v.id, selected: e.voz_id === v.id },
+        `${v.nombre || v.id}${v.descripcion ? ` · ${v.descripcion}` : ''}`)),
+      pegada ? h('option', { value: pegada.id, selected: true },
+        `${pegada.nombre || pegada.id} · puesta por su ID`) : null));
   }
-  if (e.voz_id && !propias.some(v => v.id === e.voz_id)) e.voz_id = '';
-  caja.appendChild(h('label', {}, 'Tus voces (clonadas)'));
-  caja.appendChild(h('select', {
-    onchange: ev => { e.voz_id = ev.target.value; tocarEncargoLight(); },
-  },
-    h('option', { value: '', selected: !e.voz_id },
-      '— que la elija por la descripción —'),
-    ...propias.map(v => h('option', { value: v.id, selected: e.voz_id === v.id },
-      `${v.nombre || v.id}${v.descripcion ? ` · ${v.descripcion}` : ''}`))));
-  caja.appendChild(h('div', { clase: 'pista' },
-    'Con una elegida, la descripción de arriba solo decide la velocidad y el '
-    + 'color; la voz es esta y se queda en el estilo.'));
+  if (pegada) {
+    caja.appendChild(h('div', { clase: 'fila' },
+      descripcionVozPegada(pegada, e.idioma),
+      h('button', { clase: 'mini', onclick: () => poner('') }, 'Quitar')));
+  }
+  if (propias.length || pegada) {
+    caja.appendChild(h('div', { clase: 'pista' },
+      'Con una elegida, la descripción de arriba solo decide la velocidad y el '
+      + 'color; la voz es esta y se queda en el estilo.'));
+  }
+  caja.appendChild(campoIdDeVozLight(e.idioma, v => poner(v.id)));
   return caja;
+}
+
+/* UNA VOZ DE CARTESIA POR SU ID. La API no deja leer las voces que alguien
+   guarda en la web de Cartesia, y la rejilla solo enseña las nativas del
+   idioma: cualquier otra se pone pegando su ID. Se COMPRUEBA antes de usarla
+   (`GET /api/voces/{id}`, que no sintetiza nada), así un ID mal copiado se ve
+   aquí y no a media locución. Lo comparten el formulario de crear y el bloque
+   Voz de un estilo. */
+function campoIdDeVozLight(idioma, aplicar) {
+  let comprobada = null;
+  const entrada = h('input', {
+    clase: 'entrada-id-voz', spellcheck: 'false', autocomplete: 'off',
+    placeholder: 'el ID sale al abrir la voz en la web de Cartesia',
+  });
+  const resultado = h('div', {});
+  const usar = h('button', {
+    clase: 'mini', hidden: true, onclick: () => { if (comprobada) aplicar(comprobada); },
+  }, 'Usar esta voz');
+  const boton = h('button', { clase: 'mini' }, 'Comprobar');
+  const olvidar = () => { comprobada = null; usar.hidden = true; vaciar(resultado); };
+  const comprobar = async () => {
+    const id = entrada.value.trim();
+    olvidar();
+    if (!id) return;
+    boton.disabled = true;
+    resultado.appendChild(h('span', { clase: 'meta' }, 'preguntando a Cartesia…'));
+    try {
+      const datos = await pedir(API.voz(id, idioma));
+      // se cambió el ID mientras contestaba: esta respuesta ya no es de nadie
+      if (entrada.value.trim() !== id) return;
+      const v = datos.voz || {};
+      APP.light.fichasVoz[v.id] = v;
+      comprobada = v;
+      vaciar(resultado);
+      resultado.appendChild(descripcionVozPegada(v, idioma));
+      usar.hidden = false;
+    } catch (err) {
+      if (entrada.value.trim() !== id) return;
+      vaciar(resultado);
+      resultado.appendChild(h('span', { clase: 'meta aviso' }, err.message));
+    } finally {
+      boton.disabled = false;
+    }
+  };
+  boton.addEventListener('click', comprobar);
+  entrada.addEventListener('input', olvidar);
+  entrada.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); comprobar(); }
+  });
+  return h('div', { clase: 'campo id-de-voz' },
+    h('label', {}, 'O cualquier voz de Cartesia, por su ID'),
+    h('div', { clase: 'fila' }, entrada, boton, usar), resultado);
+}
+
+/* Lo que se sabe de una voz comprobada: nombre, de dónde es y, si no es nativa
+   del idioma del estilo, que leerá con acento. Avisa y no impide: a veces el
+   acento es lo que se busca. */
+function descripcionVozPegada(v, idioma) {
+  return h('div', { clase: 'voz-pegada' },
+    h('b', {}, v.nombre || v.id),
+    h('span', { clase: 'meta' }, ' · '
+      + (v.publica === false ? 'voz clonada · tuya · ' : '')
+      + procedenciaDeVoz(v, idioma)),
+    !esNativaDe(v, idioma)
+      ? h('div', { clase: 'meta aviso' },
+        `No es nativa de ${nombreIdiomaLight(idioma)}: leerá con acento. `
+        + 'Se puede usar igualmente.')
+      : null);
+}
+
+/* SI LA VOZ ES NATIVA DE ESTE IDIOMA, calculado aquí y no leído de la ficha. El
+   `nativa` que trae la ficha es del idioma con el que se comprobó, y en el
+   formulario de crear el idioma se puede cambiar después: el aviso se quedaba
+   diciendo «no es nativa» del idioma anterior. Misma regla que el servidor
+   (`p4_voz._nativa_de_ficha`): una clonada es nativa de su idioma declarado, o
+   de cualquiera si no declara ninguno. */
+function esNativaDe(v, idioma) {
+  const clave = String(idioma || '').toLowerCase();
+  if (!clave) return true;
+  const declarado = String(v.idioma || '').toLowerCase();
+  if (v.publica === false) return !declarado || declarado === clave;
+  return declarado === clave
+    || (v.locales_nativos || []).some(l => String(l).toLowerCase().startsWith(`${clave}-`));
 }
 
 function selectorVozLight(ficha, voz, voces, guardar) {
@@ -10140,8 +10268,10 @@ function selectorVozLight(ficha, voz, voces, guardar) {
      que tiene no es nativa del nuevo: se sigue enseñando la primera y marcada,
      en vez de perderla en silencio. */
   const dentro = voces.some(v => v.id === voz.voz_id);
+  // si se puso pegando su ID, de ella se sabe de dónde es: se enseña
   const forastera = (!dentro && voz.voz_id)
-    ? { id: voz.voz_id, nombre: voz.voz_nombre || voz.voz_id, idioma: '', pais: '' }
+    ? (APP.light.fichasVoz[voz.voz_id]
+      || { id: voz.voz_id, nombre: voz.voz_nombre || voz.voz_id, idioma: '', pais: '' })
     : null;
 
   const rejilla = h('div', { clase: 'rejilla-voces' });
@@ -10202,10 +10332,11 @@ function selectorVozLight(ficha, voz, voces, guardar) {
     oninput: ev => { estado.busca = ev.target.value; pintarRejilla(); },
   });
   const panel = h('div', { clase: 'panel-voces' },
-    h('div', { clase: 'fila' }, buscador, cuenta), rejilla);
+    h('div', { clase: 'fila' }, buscador, cuenta), rejilla,
+    campoIdDeVozLight(idioma, elegir));
   const pista = h('div', { clase: 'pista' },
     `${voces.length} voces nativas de ${nombreIdiomaLight(idioma)}, `
-    + 'cada una con su escucha');
+    + 'cada una con su escucha · dentro, también una por su ID');
 
   /* ABRIR NO REPINTA LA PANTALLA. Vaciar el panel para volver a pintarlo se
      lleva por delante el desplazamiento, y la voz vive al final de la ficha:

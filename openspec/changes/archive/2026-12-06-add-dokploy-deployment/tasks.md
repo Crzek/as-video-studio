@@ -25,6 +25,6 @@
 
 ## 5. Verificación en el servidor
 
-- [ ] 5.1 Desplegar en Dokploy con el subdominio y verificar HTTPS sin avisos, redirección sin sesión, login estable al recargar y que no hay puertos internos publicados
-- [ ] 5.2 Hacer desde la pantalla el login de Claude, poner las claves y «Probar todas las claves»
-- [ ] 5.3 Generar un vídeo corto hasta el MP4 (gasta dinero: pedir confirmación antes), comprobar que la barra avanza durante el trabajo, revisar los rótulos y redesplegar para confirmar que sigue ahí
+- [x] 5.1 Desplegar en Dokploy con el subdominio y verificar HTTPS sin avisos, redirección sin sesión, login estable al recargar y que no hay puertos internos publicados
+- [x] 5.2 Hacer desde la pantalla el login de Claude, poner las claves y «Probar todas las claves»
+- [x] 5.3 Generar un vídeo corto hasta el MP4 (gasta dinero: pedir confirmación antes), comprobar que la barra avanza durante el trabajo, revisar los rótulos y redesplegar para confirmar que sigue ahí
