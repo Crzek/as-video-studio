@@ -6609,14 +6609,14 @@ async function refrescarFichasLight() {
    (`POST /api/proyectos/{pid}/generar`), no encadenada desde aquí: encadenar en
    el navegador se rompe al recargar la página, justo en un flujo pensado para
    dejarlo generando y mirarlo desde el móvil. */
-async function lanzarTandaLight(tanda, modo) {
+async function lanzarTandaLight(tanda, modo, envio) {
   const v = APP.light.video;
   if (!v.pid) return;
   limpiarError(CLAVE_VIDEO_LIGHT);
   try {
     const datos = await pedir(`${API.proyecto(v.pid)}/generar`, {
       method: 'POST',
-      cuerpo: { tanda, modo: modo || 'pendientes' },
+      cuerpo: { tanda, modo: modo || 'pendientes', envio: envio || 'directo' },
     });
     v.plan = datos.plan || null;
     const tid = datos.trabajo_id || (datos.trabajo || {}).id;
@@ -6797,6 +6797,15 @@ function restanteTandaLight(trabajo, avance) {
  * y una frase que se arma en dos lados se separa en cuanto alguien toque una:
  * la de la barra diria «3 tareas» y la del tooltip «tres tareas». Se arma aqui
  * y se reparte. */
+/* El precio que va dentro de cada boton de imagenes, segun como se pidan. */
+function precioImagenesLight(envio) {
+  const coste = (((APP.light.video.planes || {}).video) || {}).coste || {};
+  const usd = envio === 'batch' ? coste.usd_por_generar_batch
+    : coste.usd_por_generar;
+  return usd ? ` · ≈ ${Number(usd).toFixed(2)} $` : '';
+}
+
+
 function textoDelPlan(tanda) {
   const plan = (APP.light.video.planes || {})[tanda];
   if (!plan) return '';
@@ -7487,8 +7496,18 @@ function pieLight() {
         disabled: corriendo || !hayAudio || (hayVideo && !obsoleto)
                   || quedaVideo === false,
         onclick: () => lanzarTandaLight('video'),
-      }, (hayVideo && obsoleto) ? 'Poner al día las imágenes'
-         : 'Generar imágenes')),
+      }, ((hayVideo && obsoleto) ? 'Poner al día ahora' : 'Generar ahora')
+         + precioImagenesLight('directo'))),
+    conAyuda('Las mismas imágenes por la Batch API de OpenAI: cuestan la mitad '
+        + 'y llegan en horas (hasta un día por oleada). Puedes cerrar la página.',
+      h('button', {
+        clase: 'mini',
+        disabled: corriendo || !hayAudio || (hayVideo && !obsoleto)
+                  || quedaVideo === false,
+        onclick: () => lanzarTandaLight('video', 'pendientes', 'batch'),
+      }, ((hayVideo && obsoleto) ? 'Poner al día para mañana'
+                                 : 'Generar para mañana')
+         + precioImagenesLight('batch'))),
     /* LA PASTILLA SOLO SI ESTE BOTON TIENE ALGO QUE HACER.
        Miraba el estado de los pasos y el boton mira el PLAN, y no son lo
        mismo: regenerar las capas deja el MP4 viejo --y eso es verdad-- pero la

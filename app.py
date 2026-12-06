@@ -65,7 +65,7 @@ from nucleo.proyecto import (Proyecto, ahora, escribir_json,  # noqa: E402
                              identificador, leer_json, leer_jsonl, lock_de,
                              recolocar,
                              ruta_contenida)
-from nucleo.trabajos import GestorTrabajos  # noqa: E402
+from nucleo.trabajos import Cancelado, GestorTrabajos  # noqa: E402
 
 # Los pasos cargan los motores de `motores/` al importarse. Si uno falla, el
 # servicio tiene que seguir sirviendo el resto en vez de no arrancar: el error se
@@ -602,6 +602,9 @@ def lanzar_paso(ctx, paso_id, unidades, nombre=None, evento="paso_lanzado",
         if faltan:
             raise ErrorApi(409, f"'{paso_id}' esta bloqueado: falta ejecutar "
                                 + ", ".join(faltan), {"faltan": faltan})
+    if paso_id == "assets" and _lotes().en_marcha(ctx.proyecto.raiz):
+        raise ErrorApi(409, "este video esta esperando a OpenAI (imagenes por "
+                            "Batch): para la tanda o espera a que termine")
     activo = _trabajo_activo(ctx, paso_id)
     if activo is not None:
         raise ErrorApi(409, f"'{paso_id}' ya se esta ejecutando",
@@ -5846,7 +5849,87 @@ def _un_paso(ctx, paso_id, modo, extra=None):
     return _correr_paso, (ctx, paso_id, unidades, opciones)
 
 
-def _que_hace(tarea_id, ctx, receta, modo="pendientes", solo_montar=False):
+def _lotes():
+    return PASOS_MODULOS.p6_assets.lote_imagenes
+
+
+def _correr_planos(avisar, ctx, paso_id, unidades, opciones):
+    """Los planos en directo, cerrando antes lo que quedara de un Batch.
+
+    NO SE GENERA CON UN BATCH TODAVIA EN VUELO: lo que OpenAI aun este
+    haciendo se cobra igual, y pedirlo en directo seria pagarlo dos veces. Se
+    cancela, se espera a que OpenAI lo confirme y se recoge lo que llegara.
+    """
+    lotes = _lotes()
+    if os.path.exists(lotes.ruta_de(ctx.proyecto.raiz)):
+        lote = lotes.Lote(ctx.proyecto.raiz)
+        lote.activo = False
+        lote.cancelar()
+
+        def esperando(frase):
+            avisar(0.0, frase, publico=frase)
+
+        lote.esperar(ctx.proyecto, esperando,
+                     "Esperando a que OpenAI cancele el batch anterior")
+        lote.borrar()
+    return _correr_paso(avisar, ctx, paso_id, unidades, opciones)
+
+
+def _correr_planos_batch(avisar, ctx, paso_id, unidades, opciones):
+    """Los planos por la Batch API: pasada, oleada, espera, y otra pasada.
+
+    Es el MISMO trabajo de la tanda el que espera, y por eso «Parar», la barra
+    y el «este video ya se esta generando» valen sin nada mas. No bloquea a
+    otros videos. Lo que sobrevive a un reinicio es `_batch.json`.
+    """
+    lotes = _lotes()
+    lote = lotes.Lote(ctx.proyecto.raiz)
+    lote.activo = True
+
+    def esperando(frase):
+        avisar(min(0.95, max(0, lote.oleada - 1) / max(1, lote.previstas)),
+               frase, publico=frase)
+
+    try:
+        while True:
+            if lote.batches:
+                lote.esperar(ctx.proyecto, esperando)
+            try:
+                resultado = _correr_paso(avisar, ctx, paso_id, unidades,
+                                         dict(opciones, lote=lote))
+                break
+            except lotes.OlaPendiente:
+                lote.enviar(esperando)
+    except Cancelado:
+        lote.parar()
+        raise
+    except Exception:
+        lote.activo = False
+        if lote.batches:
+            lote.guardar()
+        else:
+            lote.borrar()
+        raise
+    lote.borrar()
+    return resultado
+
+
+def _retomar_lotes():
+    """Al arrancar: las tandas por Batch que un reinicio dejo a medias."""
+    if PASOS_MODULOS is None or not os.path.isdir(raiz_proyectos()):
+        return
+    for pid in sorted(os.listdir(raiz_proyectos())):
+        if not _lotes().en_marcha(os.path.join(raiz_proyectos(), pid)):
+            continue
+        try:
+            generar_video(pid, {"tanda": "video", "envio": "batch"})
+            print(f"[batch] se retoma la tanda de {pid}", flush=True)
+        except Exception as fallo:                          # noqa: BLE001
+            print(f"[batch] no se ha podido retomar {pid}: {fallo}", flush=True)
+
+
+def _que_hace(tarea_id, ctx, receta, modo="pendientes", solo_montar=False,
+              envio="directo"):
     """(funcion, args) de una tarea. Levanta si la tarea no se sabe hacer.
 
     `solo_montar` solo lo entiende la tarea del MP4, y es la diferencia entre
@@ -5888,7 +5971,9 @@ def _que_hace(tarea_id, ctx, receta, modo="pendientes", solo_montar=False):
                         {"tipos": ["reparto", "mapa", "grafico", "cabecera"],
                          "replantear": False})
     if tarea_id == "assets":
-        return _un_paso(ctx, "assets", modo, {"replantear": False})
+        _, args = _un_paso(ctx, "assets", modo, {"replantear": False})
+        return (_correr_planos_batch if envio == "batch"
+                else _correr_planos), args
     if tarea_id == "callouts":
         return _un_paso(ctx, "callouts", modo)
     if tarea_id in ("banda_sonora", "efectos") and _falta_clave_de_sonido(tarea_id):
@@ -6023,7 +6108,8 @@ def _tramos_por_tiempo(ctx, tandas, modo):
 
 
 def _correr_receta(avisar, ctx, pestana, receta, tareas, modo,
-                   solo_montar=False, hechas_antes=0, total_global=0):
+                   solo_montar=False, hechas_antes=0, total_global=0,
+                   envio="directo"):
     """Recorre la receta: tanda a tanda, y dentro de una tanda a la vez.
 
     El progreso es por TAREA y no por tanda: lo que se lee en pantalla es
@@ -6084,8 +6170,10 @@ def _correr_receta(avisar, ctx, pestana, receta, tareas, modo,
         # pieza avisan con (hechas, total) --ver `comun.avisador`-- y esa cuenta
         # manda sobre la fase inventada: «34 de 216 planos» esta medido y
         # «rematando los detalles» solo significa «va por el ultimo tercio».
-        def avisar_tarea(valor, mensaje="", unidades=None):
-            if valor is not None or unidades:
+        def avisar_tarea(valor, mensaje="", unidades=None, publico=None):
+            if publico:
+                ultimo["frase"] = publico
+            elif valor is not None or unidades:
                 ultimo["frase"] = recetas.publico_de(tarea["id"], valor,
                                                      unidades)
             avisar(desde + ancho * min(1.0, max(0.0, float(valor or 0))),
@@ -6096,7 +6184,8 @@ def _correr_receta(avisar, ctx, pestana, receta, tareas, modo,
                    f" · {ultimo['frase']}")
 
         avisar_tarea(0.0, "")
-        funcion, args = _que_hace(tarea["id"], ctx, receta, modo, solo_montar)
+        funcion, args = _que_hace(tarea["id"], ctx, receta, modo, solo_montar,
+                                  envio)
         arranque = time.time()
         resultado = funcion(avisar_tarea, *args)
         ficha = {"tarea": tarea["id"], "nombre": tarea["nombre"],
@@ -6274,6 +6363,9 @@ def generar_pestana(pid: str, pestana: str, cuerpo: dict = Body(default=None)):
     except recetas.ErrorReceta as fallo:
         raise ErrorApi(400, str(fallo))
 
+    if pestana == "video" and _lotes().en_marcha(ctx.proyecto.raiz):
+        raise ErrorApi(409, "este video esta esperando a OpenAI (imagenes por "
+                            "Batch): para la tanda o espera a que termine")
     activo = _trabajo_de_receta(ctx, pestana)
     if activo is not None:
         raise ErrorApi(409, f"la pestana '{pestana}' ya se esta generando",
@@ -9134,7 +9226,11 @@ def _coste_previsto(ctx, pestanas):
     hechas = _imagenes_ya_generadas(ctx, planos) if imagenes else 0
     hechas = min(hechas, imagenes)
     por_generar = max(0, imagenes - hechas)
-    return {"imagenes": imagenes, "calidad": calidad,
+    descuento = COSTE.DESCUENTO_BATCH
+    return {"usd_por_generar_batch": round(
+                por_generar * usd_imagen * descuento + usd_tts, 3),
+            "usd_total_batch": round(usd_imagenes * descuento + usd_tts, 3),
+            "imagenes": imagenes, "calidad": calidad,
             "usd_por_imagen": usd_imagen, "usd_imagenes": usd_imagenes,
             "imagenes_hechas": hechas, "imagenes_por_generar": por_generar,
             "usd_por_generar": round(por_generar * usd_imagen + usd_tts, 3),
@@ -9349,7 +9445,8 @@ def _correr_cadena(avisar, ctx, pestanas, modo, datos, plan):
         hecho = _correr_receta(avisar_fase, ctx, pestana, receta, puestas,
                                _modo_de_la_pestana(pestana, modo, datos),
                                hechas_antes=hechas_antes,
-                               total_global=total_publico)
+                               total_global=total_publico,
+                               envio=str(datos.get("envio") or "directo"))
         # LAS QUE DE VERDAD HAN CORRIDO, no las que el plan preveia: entre
         # planificar y correr una tarea puede haber dejado de estar al dia, y
         # entonces el contador de la pestana siguiente arrancaria por debajo.
@@ -9508,6 +9605,16 @@ def generar_video(pid: str, cuerpo: dict = Body(default=None)):
     if modo not in ("todo", "pendientes"):
         raise ErrorApi(400, f"modo desconocido: {modo!r}. Usa 'todo' o 'pendientes'")
     elegidas = _con_origen(ctx, _pestanas_pedidas(datos))
+    # COMO SE PIDEN LAS IMAGENES. Es de ESTA invocacion: no se guarda en los
+    # params, asi que no entra en ninguna firma.
+    envio = str(datos.get("envio") or "directo").strip().lower()
+    if envio not in ("directo", "batch"):
+        raise ErrorApi(400, f"envio desconocido: {envio!r}. Usa 'directo' o 'batch'")
+    if envio == "batch" and (str(datos.get("tanda") or "").lower() != "video"
+                             or modo != "pendientes"):
+        raise ErrorApi(400, "por Batch solo se generan las imagenes que faltan "
+                            "(tanda 'video', modo 'pendientes')")
+    datos = dict(datos, envio=envio)
 
     # MIRAR-Y-LANZAR, DENTRO DEL CERROJO. Comprobar fuera no vale: entre la
     # comprobacion y el `lanzar` se calcula el plan entero, y en esos segundos
@@ -10319,6 +10426,7 @@ def main():
     if ERROR_PASOS:
         print(f"AVISO: los pasos no se han cargado -> {ERROR_PASOS}")
     try:
+        _retomar_lotes()
         uvicorn.run(app, host=argumentos.host, port=argumentos.puerto,
                     log_level="warning")
     finally:

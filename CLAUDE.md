@@ -100,6 +100,24 @@ proyecto; se ve al pedir una miniatura.
 
 ---
 
+## Las imágenes por Batch («Generar para mañana»)
+
+La tanda `video` acepta `envio: "batch"` (`pasos/lote_imagenes.py`). Cuesta la
+mitad y llega en horas. Lo que no se ve leyendo el código:
+
+- **No hay planificador de oleadas.** Es la pasada de siempre: lo que no está en
+  la caché se apunta, la cadena espera, y lo que vuelve entra en
+  `banco_imagenes/` con su firma. La pasada siguiente avanza.
+- **El envío no es un param** ni entra en ninguna firma. No lo guardes.
+- **Lo enviado vive en `pasos/assets/_batch.json`** del proyecto; `app.main`
+  retoma al arrancar los que estén en marcha. Borrarlo a mano es pagar dos veces.
+- **Un batch esperando no bloquea a otros vídeos**; al suyo sí (409).
+- **Solo los planos** van por Batch. Las hojas de reparto y las imágenes sueltas
+  van en directo.
+- Se pregunta a OpenAI cada 120 s (`ESTUDIO_BATCH_CADA_S`).
+
+---
+
 ## La interfaz: una pantalla, y sin dependencias
 
 `web/app.js` son ~10.000 líneas de JavaScript a pelo — sin framework y sin

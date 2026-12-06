@@ -582,14 +582,21 @@ def _anotar(proveedor, operacion, unidad=None, **campos):
 
 # ------------------------------------------------------------- reportadores
 
+#: La Batch API cobra la mitad en entrada de imagen, entrada de texto y salida
+#: (pagina de precios de OpenAI, 06-12-2026).
+DESCUENTO_BATCH = 0.5
+
+
 def reportar_openai(usage, calidad, tamano, imagenes=1, operacion="imagen",
-                    unidad=None, detalle=None):
+                    unidad=None, detalle=None, factor=1.0):
     """Anota una llamada de imagen con el 'usage' que devolvio la API."""
     usage = usage if isinstance(usage, dict) else {}
     detalles = usage.get("input_tokens_details")
     cache = int((detalles or {}).get("cached_tokens") or 0) \
         if isinstance(detalles, dict) else 0
     importe, procedencia = coste_openai(usage, tamano, calidad, imagenes)
+    if importe is not None:
+        importe *= factor
     ficha = {"calidad": calidad, "tamano": tamano}
     # De donde sale el importe, guardado con el evento: sin esto no habria forma
     # de saber despues si un gasto viejo se tarifo por tokens o por imagen.
